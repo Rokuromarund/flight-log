@@ -235,8 +235,11 @@ function markerVerts(q, f, phi, L) {
   const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
   const rb = r.map((v, i) => v * Math.cos(phi) - u[i] * Math.sin(phi));
   const at = (a, b) => q.map((v, i) => v + f[i] * a + rb[i] * b);
-  return [at(0.55 * L, 0), at(-0.45 * L, -0.42 * L), at(-0.45 * L, 0.42 * L)];
+  return [at(0.65 * L, 0), at(-0.35 * L, -0.38 * L), at(-0.35 * L, 0.38 * L)];
 }
+// マーカーの画面上の全長(px)。実寸1.2km相当をズームに比例させ、
+// 引きでは最小サイズで止め、寄りでは最大サイズで止める
+const markerPx = (worldPx, sel) => Math.min(sel ? 24 : 20, Math.max(sel ? 20 : 16, worldPx));
 // ---------- 3D軌跡レイヤー（MapLibreのカスタムレイヤー） ----------
 const track = {
   id: "track3d", type: "custom", renderingMode: "3d",
@@ -372,7 +375,7 @@ const track = {
       if (vl > 1e-7) f.fwd = vel.map(v => v / vl);
       const fwd = f.fwd ?? [0, -1, 0];
       // バンク角: 旋回率（前後3秒の方位差）と速度から tanφ = vω/g で推定し、±60度まで
-      const tLog = now - shift(f), speed = ptAt(f, now).speed / 3.6;
+      const tLog = now - shift(f), pNow = ptAt(f, now), speed = pNow.speed / 3.6;
       let phi = 0;
       if (speed > 5 && tLog - 5 >= f.pts[0].t && tLog + 5 <= f.pts.at(-1).t) {
         const head = (a, b) => Math.atan2(b[0] - a[0], -(b[1] - a[1]));
@@ -380,7 +383,8 @@ const track = {
         dth = Math.atan2(Math.sin(dth), Math.cos(dth));
         phi = Math.max(-1.05, Math.min(1.05, Math.atan(speed * (dth / 6) / 9.81)));
       }
-      // 大きさは画面上でほぼ一定に。東西・南北・上下のうち最も潰れていない軸で縮尺を測る
+      // 大きさは実寸1.2km相当でズームに比例（下限・上限つき）。
+      // 縮尺は東西・南北・上下のうち最も潰れていない軸で測る
       const p0 = project(q);
       if (!p0) continue;
       const s0 = 1e-5;
@@ -389,15 +393,21 @@ const track = {
         return p1 ? Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) : 0;
       }));
       if (!px) continue;
-      const L = (f === selected ? 34 : 27) * s0 / px;
+      const worldPx = 1200 / (s0 * 40075016 * Math.cos(pNow.lat * Math.PI / 180)) * px;
+      const L = markerPx(worldPx, f === selected) * s0 / px;
       const verts = markerVerts(q, fwd, phi, L);
       const centroid = [0, 1, 2].map(i => (verts[0][i] + verts[1][i] + verts[2][i]) / 3);
       const outer = verts.map(v => v.map((x, i) => centroid[i] + (x - centroid[i]) * 1.22));
-      const data = new Float32Array(36);
+      // 機首側30%を白く塗り分けて、進行方向を分かりやすくする
+      const cap = [verts[0],
+        verts[0].map((x, i) => x + (verts[1][i] - x) * 0.3),
+        verts[0].map((x, i) => x + (verts[2][i] - x) * 0.3)];
+      const data = new Float32Array(54);
       outer.forEach((v, i) => data.set([...v, 0.07, 0.07, 0.07], i * 6));
       verts.forEach((v, i) => data.set([...v, ...d.own], 18 + i * 6));
+      cap.forEach((v, i) => data.set([...v, 1, 1, 1], 36 + i * 6));
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      gl.drawArrays(gl.TRIANGLES, 0, 9);
     }
     gl.disableVertexAttribArray(posLoc);
     gl.disableVertexAttribArray(rgbLoc);
