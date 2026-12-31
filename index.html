@@ -45,6 +45,19 @@
   #leaders{position:absolute;width:100%;height:100%;stroke:#111;stroke-width:1.5}
   .tag{position:absolute;left:0;top:0;height:20px;line-height:16px;padding:0 6px;border:2px solid;border-radius:5px;background:#fffffff2;color:#111;font-size:12px;font-weight:700;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
   .tag.on-track{border-style:dashed}
+  #hud b{display:block;font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  #hud div{display:grid;grid-template-columns:repeat(3,1fr);margin-bottom:6px;color:#6b7280;font-size:11px}
+  #hud strong{font-size:22px;color:#111;margin:0 3px;font-variant-numeric:tabular-nums}
+  .bar button{white-space:nowrap}
+  #graphBar{display:flex;gap:4px;align-items:center;margin-top:6px}
+  #graphBar>button{flex:none;font-size:11px;padding:3px 6px}
+  #chips{display:flex;gap:4px;overflow-x:auto;min-width:0;flex:1}
+  #graphBar>button:disabled{opacity:.4;cursor:default}
+  .chip{flex:none;display:flex;align-items:center;border:2px solid;border-radius:14px;font-size:12px;white-space:nowrap}
+  .chip.sel{background:#dbeafe;font-weight:700}
+  .chip input{margin:0 0 0 7px}
+  .chip button{border:0;background:none;padding:2px 8px 2px 5px;font-size:inherit}
+  .chip.off{opacity:.45}
   [hidden]{display:none!important}
 </style>
 </head>
@@ -64,22 +77,36 @@
     <div id="legendBox" hidden><div id="legend"></div>
     <div class="range"><span id="lo"></span><span id="hi"></span></div></div>
     <label>地図<select id="base"><option value="osm">OpenStreetMap</option><option value="gsi">地理院地図</option><option value="photo">航空写真</option></select></label>
-    <label>高さの強調<select id="exag"><option value="1">1.0倍</option><option value="1.5" selected>1.5倍</option><option value="2">2.0倍</option></select></label>
+    <label>高さの強調<select id="exag"><option value="1" selected>1.0倍</option><option value="1.5">1.5倍</option><option value="2">2.0倍</option></select></label>
     <label>名前タグ<input type="checkbox" id="names" checked></label>
     <label>地表の影<input type="checkbox" id="shadow" checked></label>
     <label>山の裏側は隠す<input type="checkbox" id="occlude"></label>
     <label>再生位置まで表示<input type="checkbox" id="trail"></label>
     <label>再生位置を追う<input type="checkbox" id="follow"></label>
+    <label>追う対象<select id="target"><option value="all">全機</option><option value="one">一覧で選んだ機体</option></select></label>
     <label><button id="fit">全体表示</button><button id="top">真上 / 斜め</button></label>
     <div class="scroll"><table id="stats"></table></div>
   </details>
   <div id="drop"><div><b>IGCファイルを開いてください</b><br>複数まとめて選べます。ドラッグ＆ドロップも可能です<br><small>ファイルは端末内で処理し、アップロードしません</small></div></div>
 </main>
 <footer id="footer" hidden>
+  <div id="hud">
+    <b id="hudName"></b>
+    <div><span>高度<strong id="hudAlt"></strong>m</span><span>昇降<strong id="hudVario"></strong>m/s</span><span>対地<strong id="hudSpeed"></strong>km/h</span></div>
+  </div>
   <div class="bar">
+    <button id="back" title="30秒戻る">−30秒</button>
     <button id="play">▶</button>
-    <select id="speed"><option>10</option><option selected>60</option><option>200</option></select>倍
+    <button id="forward" title="30秒進む">+30秒</button>
+    <select id="speed"><option>1</option><option>10</option><option selected>60</option><option>200</option><option>500</option></select>倍
     <span id="now"></span>
+  </div>
+  <div id="graphBar">
+    <button id="gAll">全機</button><button id="gOne">選択機のみ</button>
+    <div id="chips"></div>
+    <button id="gOut" title="グラフを縮小">−</button>
+    <button id="gIn" title="グラフを拡大">＋</button>
+    <button id="gReset" title="グラフをデフォルト表示に戻す">全体</button>
   </div>
   <canvas id="chart"></canvas>
 </footer>
@@ -89,7 +116,7 @@ const $ = id => document.getElementById(id);
 
 // ---------- IGC解析 ----------
 function parseIGC(text) {
-  const pts = [], head = {};
+  const pts = [], head = {}, task = {};
   let day = 0, prev = -1, date = null;
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith("H")) {
@@ -97,6 +124,16 @@ function parseIGC(text) {
       if (m) date = Date.UTC(2000 + +m[3], m[2] - 1, +m[1]);
       m = line.match(/^H.(PLT|GTY|SIT)[^:]*:\s*(.*)$/);
       if (m) head[m[1]] = m[2].trim();
+      continue;
+    }
+    // Cレコード: タスクの各地点（START/FINISHなど）。座標形式はBレコードと同じ
+    let cm = line.match(/^C(\d\d)(\d{5})([NS])(\d{3})(\d{5})([EW])\s*(.*)$/);
+    if (cm) {
+      const lat = (+cm[1] + cm[2] / 60000) * (cm[3] === "S" ? -1 : 1);
+      const lon = (+cm[4] + cm[5] / 60000) * (cm[6] === "W" ? -1 : 1);
+      const name = cm[7].trim();
+      if ((lat || lon) && /^START\b/i.test(name)) task.start = { lat, lon, name: name.replace(/^START\s*/i, "") };
+      if ((lat || lon) && /^(FINISH|GOAL)\b/i.test(name)) task.finish = { lat, lon, name: name.replace(/^(FINISH|GOAL)\s*/i, "") };
       continue;
     }
     const m = line.match(/^B(\d\d)(\d\d)(\d\d)(\d\d)(\d{5})([NS])(\d{3})(\d{5})([EW])([AV])(-\d{4}|\d{5})(-\d{4}|\d{5})/);
@@ -108,17 +145,32 @@ function parseIGC(text) {
     if (prev - sec > 43200) day += 86400;   // 日付またぎ
     prev = sec;
     const press = +m[11], gps = +m[12];
-    pts.push({ t: sec + day, lat, lon, alt: m[10] === "A" && gps ? gps : press });
+    pts.push({ t: sec + day, lat, lon, press, gps: m[10] === "A" && gps ? gps : null });
   }
   if (pts.length < 2) throw new Error("位置データ（Bレコード）が見つかりません");
-  // 約10秒間の平均上昇率
+  // 高度はファイルごとにGPSか気圧のどちらかに統一し、GPSの欠けは前後から補間する
+  const valid = pts.flatMap((p, i) => p.gps === null ? [] : [i]);
+  const useGps = valid.length > pts.length / 2;
+  for (let i = 0, k = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (!useGps) { p.alt = p.press; continue; }
+    while (k < valid.length - 1 && valid[k + 1] <= i) k++;
+    const a = pts[valid[k]], b = pts[valid[k + 1] ?? valid[k]];
+    const r = b.t > a.t ? Math.min(1, Math.max(0, (p.t - a.t) / (b.t - a.t))) : 0;
+    p.alt = Math.round(a.gps + (b.gps - a.gps) * r);
+  }
+  // 約10秒間の平均上昇率と対地速度。速度は直線距離で出すと旋回中に小さく出るため、
+  // 軌跡の長さ（累積距離の差）から出す
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum[i] = cum[i - 1] + km(pts[i - 1], pts[i]);
   for (let i = 0, a = 0, b = 0; i < pts.length; i++) {
     while (pts[i].t - pts[a].t > 5) a++;
     while (b < pts.length - 1 && pts[b].t - pts[i].t < 5) b++;
     const dt = pts[b].t - pts[a].t;
     pts[i].vario = dt > 0 ? (pts[b].alt - pts[a].alt) / dt : 0;
+    pts[i].speed = dt > 0 ? (cum[b] - cum[a]) / dt * 3600 : 0;
   }
-  return { pts, head, date };
+  return { pts, head, date, task };
 }
 function km(a, b) {
   const r = Math.PI / 180;
@@ -134,15 +186,36 @@ function color(v) {
   const i = Math.min(STOPS.length - 2, Math.floor(x));
   return STOPS[i].map((c, k) => Math.round(c + (STOPS[i + 1][k] - c) * (x - i)));
 }
-const PALETTE = ["#e11d48","#2563eb","#16a34a","#d97706","#7c3aed","#0891b2","#db2777","#4d7c0f"];
+const PALETTE = ["#e11d48","#2563eb","#16a34a","#d97706","#7c3aed","#0891b2","#db2777","#4d7c0f",
+  "#111827","#92400e","#0d9488","#be123c","#4338ca","#a21caf","#64748b","#ca8a04"];
 let flights = [], selected = null, now = 0, nextColor = 0;
 const shown = () => flights.filter(f => f.visible);
-const shift = f => $("sync").value === "clock" ? 0 : -f.pts[f.takeoff].t;
+const tzSec = () => -new Date().getTimezoneOffset() * 60;
+// 「同じ時刻」は日付を無視し、端末の時刻帯で見た開始時刻の位置に並べる
+const shift = f => {
+  if ($("sync").value !== "clock") return -f.pts[f.takeoff].t;
+  const t0 = f.pts[0].t, tz = tzSec();
+  return (((t0 + tz) % 86400) + 86400) % 86400 - tz - t0;
+};
 function indexAt(f, T) {
   const t = T - shift(f);
   let lo = 0, hi = f.pts.length - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; f.pts[m].t <= t ? lo = m : hi = m - 1; }
   return lo;
+}
+// 再生位置は記録点の間を線形補間する（1秒ごとの点で機体が跳ねないように）
+function fracAt(f, T) {
+  const i = indexAt(f, T), a = f.pts[i], b = f.pts[i + 1], t = T - shift(f);
+  return [i, b && b.t > a.t ? Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t))) : 0];
+}
+function ptAt(f, T) {
+  const [i, r] = fracAt(f, T), a = f.pts[i], b = f.pts[i + 1] ?? a, o = {};
+  for (const k of ["lat", "lon", "alt", "vario", "speed"]) o[k] = a[k] + (b[k] - a[k]) * r;
+  return o;
+}
+function xyzAt(f, T) {
+  const [i, r] = fracAt(f, T), xyz = track.bufs.get(f).xyz, a = xyz[i], b = xyz[i + 1] ?? a;
+  return a.map((v, k) => v + (b[k] - v) * r);
 }
 function timeRange() {
   const v = shown();
@@ -153,6 +226,17 @@ function range() {
   return [Math.min(...flights.map(f => f.minAlt)), Math.max(...flights.map(f => f.maxAlt))];
 }
 
+// 現在位置マーカーの3D三角形。機首を進行方向に向け、バンク角phiだけ傾ける
+// （座標系は x:東, y:南, z:上。phi>0は右バンク）
+function markerVerts(q, f, phi, L) {
+  let r = [-f[1], f[0], 0];   // 上ベクトル×進行方向 = 右方向
+  const rl = Math.hypot(...r);
+  r = rl > 0.001 ? r.map(v => v / rl) : [1, 0, 0];
+  const u = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
+  const rb = r.map((v, i) => v * Math.cos(phi) - u[i] * Math.sin(phi));
+  const at = (a, b) => q.map((v, i) => v + f[i] * a + rb[i] * b);
+  return [at(0.55 * L, 0), at(-0.45 * L, -0.42 * L), at(-0.45 * L, 0.42 * L)];
+}
 // ---------- 3D軌跡レイヤー（MapLibreのカスタムレイヤー） ----------
 const track = {
   id: "track3d", type: "custom", renderingMode: "3d",
@@ -163,27 +247,43 @@ const track = {
       return s;
     };
     const p = this.p = gl.createProgram();
-    // 線分の両端を画面座標に投影し、画面上で太さを付ける
+    // 各点を画面座標に投影し、前後の点から法線を決めて太さを付ける（マイター結合）。
+    // 線分ごとに四角形を置くと継ぎ目にヒレが出て線が毛羽立つため、頂点を共有する
     gl.attachShader(p, sh(gl.VERTEX_SHADER, `
-      attribute vec3 a, b; attribute vec2 k; attribute vec3 c;
+      attribute vec3 a, b, n; attribute float k; attribute vec3 rgb;
       uniform mat4 m; uniform vec2 view; uniform float width, zs;
       varying vec3 col;
+      vec2 proj(vec3 q){
+        vec4 c = m * vec4(q.xy, q.z * zs, 1.0);
+        return c.xy / c.w * view;
+      }
       void main(){
-        vec4 A = m * vec4(a.xy, a.z * zs, 1.0), B = m * vec4(b.xy, b.z * zs, 1.0);
-        vec4 P = k.x < 0.5 ? A : B;
-        vec2 d = (B.xy / B.w - A.xy / A.w) * view;
-        d = length(d) > 0.001 ? normalize(d) : vec2(1.0, 0.0);
-        P.xy += vec2(-d.y, d.x) * k.y * width / view * P.w;
-        gl_Position = P; gl_PointSize = width; col = c;
+        vec4 P = m * vec4(b.xy, b.z * zs, 1.0);
+        vec2 p = P.xy / P.w * view;
+        vec2 d1 = p - proj(a), d2 = proj(n) - p;
+        d1 = length(d1) > 0.001 ? normalize(d1) : vec2(1.0, 0.0);
+        d2 = length(d2) > 0.001 ? normalize(d2) : d1;
+        vec2 t = d1 + d2;
+        t = length(t) > 0.001 ? normalize(t) : d1;
+        vec2 normal = vec2(-t.y, t.x);
+        float miter = 1.0 / max(dot(normal, vec2(-d1.y, d1.x)), 0.4);
+        P.xy += normal * k * width * 0.5 * miter / view * P.w;
+        gl_Position = P; gl_PointSize = width; col = rgb;
       }`));
     gl.attachShader(p, sh(gl.FRAGMENT_SHADER, `
-      precision mediump float; varying vec3 col; uniform float dot;
-      void main(){
-        float r = length(gl_PointCoord - 0.5);
-        if (dot > 0.5 && r > 0.5) discard;
-        gl_FragColor = vec4(dot > 0.5 && r > 0.34 ? vec3(0.07) : col, 1.0);
-      }`));
+      precision mediump float; varying vec3 col;
+      void main(){ gl_FragColor = vec4(col, 1.0); }`));
     gl.linkProgram(p);
+    // 現在位置マーカー（3D三角形）用
+    const mp = this.mp = gl.createProgram();
+    gl.attachShader(mp, sh(gl.VERTEX_SHADER, `
+      attribute vec3 pos, rgb; uniform mat4 m; uniform float zs; varying vec3 col;
+      void main(){ gl_Position = m * vec4(pos.xy, pos.z * zs, 1.0); col = rgb; }`));
+    gl.attachShader(mp, sh(gl.FRAGMENT_SHADER, `
+      precision mediump float; varying vec3 col;
+      void main(){ gl_FragColor = vec4(col, 1.0); }`));
+    gl.linkProgram(mp);
+    this.markerBuf = gl.createBuffer();
     this.bufs = new Map();
     this.dirty = true;
   },
@@ -194,15 +294,25 @@ const track = {
     const o = this.origin = maplibregl.MercatorCoordinate.fromLngLat([first.lon, first.lat]);
     const corners = [[0,-1],[0,1],[1,-1],[1,-1],[0,1],[1,1]];
     for (const f of flights) {
-      const xyz = f.pts.map(q => {
-        const c = maplibregl.MercatorCoordinate.fromLngLat([q.lon, q.lat], q.alt);
+      // GPSの細かい揺れで線が毛羽立たないよう、表示用に位置は3点・高度は5点で平滑化する
+      const avg = (i, r, k) => {
+        let sum = 0, cnt = 0;
+        for (let j = Math.max(0, i - r); j <= Math.min(f.pts.length - 1, i + r); j++) { sum += f.pts[j][k]; cnt++; }
+        return sum / cnt;
+      };
+      const xyz = f.pts.map((q, i) => {
+        const c = maplibregl.MercatorCoordinate.fromLngLat([avg(i, 1, "lon"), avg(i, 1, "lat")], avg(i, 2, "alt"));
         return [c.x - o.x, c.y - o.y, c.z];   // 原点からの差分にして精度を保つ
       });
-      const data = new Float32Array((f.pts.length - 1) * 6 * 11);
+      const data = new Float32Array((f.pts.length - 1) * 6 * 13);
       const own = [1, 3, 5].map(i => parseInt(f.color.slice(i, i + 2), 16));
       for (let i = 0, n = 0; i < f.pts.length - 1; i++) {
         const rgb = (key === "flight" ? own : color((f.pts[i][key] - lo) / (hi - lo || 1))).map(v => v / 255);
-        for (const k of corners) { data.set([...xyz[i], ...xyz[i + 1], ...k, ...rgb], n); n += 11; }
+        for (const [e, k] of corners) {
+          const j = i + e;
+          data.set([...xyz[Math.max(0, j - 1)], ...xyz[j], ...xyz[Math.min(xyz.length - 1, j + 1)], k, ...rgb], n);
+          n += 13;
+        }
       }
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -223,31 +333,75 @@ const track = {
     gl.uniformMatrix4fv(u("m"), false, m);
     gl.uniform2f(u("view"), gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform1f(u("zs"), +$("exag").value);
-    gl.uniform1f(u("width"), 3.5 * dpr);
-    gl.uniform1f(u("dot"), 0);
+    gl.uniform1f(u("width"), 4 * dpr);
     $("occlude").checked ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
-    const locs = [["a",3,0],["b",3,3],["k",2,6],["c",3,8]].map(([name, size, off]) => [gl.getAttribLocation(p, name), size, off]);
+    const locs = [["a",3,0],["b",3,3],["n",3,6],["k",1,9],["rgb",3,10]].map(([name, size, off]) => [gl.getAttribLocation(p, name), size, off]);
     for (const f of shown()) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.bufs.get(f).buf);
       locs.forEach(([l, size, off]) => {
         gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, size, gl.FLOAT, false, 44, off * 4);
+        gl.vertexAttribPointer(l, size, gl.FLOAT, false, 52, off * 4);
       });
       const segs = $("trail").checked ? indexAt(f, now) : f.pts.length - 1;
       gl.drawArrays(gl.TRIANGLES, 0, segs * 6);
     }
     locs.forEach(([l]) => gl.disableVertexAttribArray(l));
-    // 各機の現在位置（機体の色、選択中は大きく）
-    const [a, b, , c] = locs.map(l => l[0]);
-    gl.uniform1f(u("dot"), 1);
+    // 各機の現在位置（3Dの二等辺三角形。機首は速度ベクトルの向き、旋回中はバンクする）
+    const mp = this.mp, mu = name => gl.getUniformLocation(mp, name);
+    gl.useProgram(mp);
+    gl.uniformMatrix4fv(mu("m"), false, m);
+    gl.uniform1f(mu("zs"), +$("exag").value);
     gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    const posLoc = gl.getAttribLocation(mp, "pos"), rgbLoc = gl.getAttribLocation(mp, "rgb");
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.markerBuf);
+    gl.enableVertexAttribArray(posLoc);
+    gl.enableVertexAttribArray(rgbLoc);
+    gl.vertexAttribPointer(posLoc, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(rgbLoc, 3, gl.FLOAT, false, 24, 12);
+    const cv = gl.canvas, project = ([x, y, z]) => {
+      const c = [0, 1, 3].map(r => m[r] * x + m[4 + r] * y + m[8 + r] * z * +$("exag").value + m[12 + r]);
+      return c[2] > 0 ? [(c[0] / c[2] + 1) / 2 * cv.clientWidth, (1 - c[1] / c[2]) / 2 * cv.clientHeight] : null;
+    };
     for (const f of shown()) {
-      const d = this.bufs.get(f), q = d.xyz[indexAt(f, now)];
-      gl.vertexAttrib3f(a, ...q); gl.vertexAttrib3f(b, ...q); gl.vertexAttrib3f(c, ...d.own);
-      gl.uniform1f(u("width"), (f === selected ? 18 : 13) * dpr);
-      gl.drawArrays(gl.POINTS, 0, 1);
+      const d = this.bufs.get(f), q = xyzAt(f, now);
+      // 進行方向は前後2.5秒の位置差から。ほとんど動いていないときは前の向きを保つ
+      const back = xyzAt(f, now - 2.5), ahead = xyzAt(f, now + 2.5);
+      const vel = ahead.map((v, i) => v - back[i]), vl = Math.hypot(...vel);
+      if (vl > 1e-7) f.fwd = vel.map(v => v / vl);
+      const fwd = f.fwd ?? [0, -1, 0];
+      // バンク角: 旋回率（前後3秒の方位差）と速度から tanφ = vω/g で推定し、±60度まで
+      const tLog = now - shift(f), speed = ptAt(f, now).speed / 3.6;
+      let phi = 0;
+      if (speed > 5 && tLog - 5 >= f.pts[0].t && tLog + 5 <= f.pts.at(-1).t) {
+        const head = (a, b) => Math.atan2(b[0] - a[0], -(b[1] - a[1]));
+        let dth = head(xyzAt(f, now + 1), xyzAt(f, now + 5)) - head(xyzAt(f, now - 5), xyzAt(f, now - 1));
+        dth = Math.atan2(Math.sin(dth), Math.cos(dth));
+        phi = Math.max(-1.05, Math.min(1.05, Math.atan(speed * (dth / 6) / 9.81)));
+      }
+      // 大きさは画面上でほぼ一定に。東西・南北・上下のうち最も潰れていない軸で縮尺を測る
+      const p0 = project(q);
+      if (!p0) continue;
+      const s0 = 1e-5;
+      const px = Math.max(...[[s0,0,0],[0,s0,0],[0,0,s0]].map(axis => {
+        const p1 = project(q.map((v, i) => v + axis[i]));
+        return p1 ? Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) : 0;
+      }));
+      if (!px) continue;
+      const L = (f === selected ? 34 : 27) * s0 / px;
+      const verts = markerVerts(q, fwd, phi, L);
+      const centroid = [0, 1, 2].map(i => (verts[0][i] + verts[1][i] + verts[2][i]) / 3);
+      const outer = verts.map(v => v.map((x, i) => centroid[i] + (x - centroid[i]) * 1.22));
+      const data = new Float32Array(36);
+      outer.forEach((v, i) => data.set([...v, 0.07, 0.07, 0.07], i * 6));
+      verts.forEach((v, i) => data.set([...v, ...d.own], 18 + i * 6));
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
+    gl.disableVertexAttribArray(posLoc);
+    gl.disableVertexAttribArray(rgbLoc);
+    this.m = m;
     placeTags(m, gl.canvas);
   }
 };
@@ -263,7 +417,7 @@ function placeTags(m, canvas) {
       const px = (c[0] / c[3] + 1) / 2 * w, py = (1 - c[1] / c[3]) / 2 * h;
       return c[3] > 0 && px >= 0 && px <= w && py >= 0 && py <= h ? { px, py } : null;
     };
-    let at = project(xyz[cur]), onTrack = false;
+    let at = project(xyzAt(f, now)), onTrack = false;
     if (!at) {   // 軌跡のうち、画面の中央に一番近い点を使う
       const end = $("trail").checked ? cur : xyz.length - 1;
       let best = Infinity;
@@ -293,7 +447,7 @@ function placeTags(m, canvas) {
 const raster = (url, attribution, maxzoom) => ({ type: "raster", tiles: [url], tileSize: 256, maxzoom, attribution });
 const GSI = '<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>';
 const map = new maplibregl.Map({
-  container: "map", center: [138, 36.5], zoom: 5, maxPitch: 80,
+  container: "map", center: [138, 36.5], zoom: 5, maxPitch: 80, antialias: true,
   style: {
     version: 8,
     sources: {
@@ -336,6 +490,17 @@ function makeFlight(f, fileName) {
     while (j < pts.length - 1 && pts[j].t - pts[i].t < 10) j++;
     if (km(pts[i], pts[j]) * 1000 > 3 * Math.max(10, pts[j].t - pts[i].t)) { f.takeoff = i; break; }
   }
+  // アニメーション開始位置: スタート地点に最も近づいた時刻（離陸後1時間以内で探す）。
+  // タスクが無い、または5km以内に近づいていない場合は離陸時刻
+  f.startT = pts[f.takeoff].t;
+  if (f.task?.start) {
+    let best = Infinity;
+    for (let i = f.takeoff; i < pts.length && pts[i].t <= pts[f.takeoff].t + 3600; i++) {
+      const d = km(pts[i], f.task.start);
+      if (d < best) { best = d; f.startT = pts[i].t; }
+    }
+    if (best > 5) f.startT = pts[f.takeoff].t;
+  }
   const day = f.date ? new Date(f.date).toLocaleDateString("ja-JP", { timeZone: "UTC" }) : "";
   f.name = [f.head.PLT, day].filter(Boolean).join(" ") || fileName;
   f.fileName = fileName;
@@ -344,7 +509,8 @@ function makeFlight(f, fileName) {
   return f;
 }
 let loading = Promise.resolve();
-const addFiles = list => { const files = [...list]; loading = loading.then(() => load(files)); };
+const addFiles = list => { const files = [...list]; loading = loading.then(() => load(files))
+  .catch(e => alert("読み込み中にエラーが起きました\n" + e.message)); };
 async function load(files) {
   const errors = [], added = [];
   for (const file of files) {
@@ -364,9 +530,11 @@ async function load(files) {
   if (wasEmpty && flights.length === 1) $("colorBy").value = "alt";
   else if (wasEmpty || flights.length - added.length === 1) $("colorBy").value = "flight";
   if (wasEmpty && innerWidth < 600) $("panel").open = false;
+  chartView = null;
   stop();
   refresh();
-  now = timeRange()[1];
+  const [t0, t1] = timeRange();
+  now = Math.min(t1, Math.max(t0, Math.min(...added.map(f => f.startT + shift(f)))));
   update();
   await ready;
   map.resize();
@@ -408,6 +576,18 @@ function refresh() {
   flights.forEach(f => { f.line = svg("line"); f.line.style.display = "none"; leaders.append(f.line); });
   $("tags").replaceChildren(leaders, ...flights.map(f => f.tag));
   $("tags").hidden = !$("names").checked;
+  const scroll = $("chips").scrollLeft;
+  $("chips").replaceChildren(...shown().map(f => {
+    const on = f.graph !== false;
+    const check = el("input", { type: "checkbox", checked: on, title: "グラフに表示" });
+    check.onchange = () => { f.graph = check.checked; refresh(); };
+    const name = el("button", { textContent: f.label, title: "この機体を選択" });
+    name.onclick = () => { selected = f; f.graph = true; refresh(); };
+    const chip = el("span", { className: "chip" + (f === selected ? " sel" : "") + (on ? "" : " off") }, check, name);
+    chip.style.borderColor = f.color;
+    return chip;
+  }));
+  $("chips").scrollLeft = scroll;
   const rows = [
     ["", f => f.name], ["機体", f => f.head.GTY || "-"], ["飛行時間", f => hm(f.pts.at(-1).t - f.pts[0].t)],
     ["最大距離", f => f.far.toFixed(1) + " km"], ["軌跡の長さ", f => f.len.toFixed(1) + " km"],
@@ -443,32 +623,144 @@ function legend() {
   $("lo").textContent = lo + unit; $("hi").textContent = hi + unit;
 }
 
-// 高度グラフ（全ログを重ねる）
+// 高度グラフ（全ログを重ねる）。横軸は時刻、縦軸は高度
 const chart = $("chart");
+let chartView = null;   // 拡大中の表示範囲 {t0, t1, lo, hi}。nullならデフォルト（全体）表示
+const CH = { left: 46, right: 8, bottom: 20 };   // 軸ラベルを置く余白
+
+function chartGeom() {
+  const v = shown().filter(f => f.graph !== false);
+  const w = chart.clientWidth, h = chart.clientHeight;
+  const named = v.length <= 3, rows = named ? v.length : 0, top = rows * 18 + 6;
+  return { v, w, h, named, rows, top, left: CH.left, right: w - CH.right, bottom: h - CH.bottom,
+    pw: Math.max(10, w - CH.left - CH.right), ph: Math.max(10, h - CH.bottom - top) };
+}
+function chartDefault(v) {
+  const [t0, t1] = timeRange();
+  let lo = Math.min(...v.map(f => f.minAlt)), hi = Math.max(...v.map(f => f.maxAlt));
+  const pad = Math.max(30, (hi - lo) * 0.06);
+  lo -= pad; hi += pad;
+  return { t0, t1: t1 > t0 ? t1 : t0 + 1, lo, hi: hi > lo ? hi : lo + 1 };
+}
+// 表示範囲をデフォルトの範囲内に収める。デフォルトまで戻ったらnull（全体表示）にする
+function clampChartView(def) {
+  if (!chartView) return def;
+  const fit = (a, b, d0, d1) => {
+    const span = Math.min(b - a, d1 - d0), start = Math.min(Math.max(a, d0), d1 - span);
+    return [start, start + span];
+  };
+  const [t0, t1] = fit(chartView.t0, chartView.t1, def.t0, def.t1);
+  const [lo, hi] = fit(chartView.lo, chartView.hi, def.lo, def.hi);
+  if (t1 - t0 >= def.t1 - def.t0 - 1 && hi - lo >= def.hi - def.lo - 1) { chartView = null; return def; }
+  return chartView = { t0, t1, lo, hi };
+}
+function chartState() {
+  const g = chartGeom();
+  if (!g.v.length) return { ...g, view: null };
+  const def = chartDefault(g.v);
+  return { ...g, def, view: clampChartView(def) };
+}
+// factor<1で拡大、>1で縮小。fxは横位置（0=左端）、fyは縦位置（0=下端）で、その点を固定して拡縮する
+function zoomChart(factor, fx = 0.5, fy = 0.5) {
+  const s = chartState();
+  if (!s.view) return;
+  const { def, view } = s;
+  const spanT = Math.min(def.t1 - def.t0, Math.max(30, (view.t1 - view.t0) * factor));
+  const spanA = Math.min(def.hi - def.lo, Math.max(50, (view.hi - view.lo) * factor));
+  const tc = view.t0 + (view.t1 - view.t0) * fx, ac = view.lo + (view.hi - view.lo) * fy;
+  chartView = { t0: tc - spanT * fx, t1: tc + spanT * (1 - fx), lo: ac - spanA * fy, hi: ac + spanA * (1 - fy) };
+  drawChart();
+}
+function panChart(dt, da) {
+  if (!chartView) return;
+  chartView = { t0: chartView.t0 + dt, t1: chartView.t1 + dt, lo: chartView.lo + da, hi: chartView.hi + da };
+  drawChart();
+}
+// 再生位置が表示範囲の外に出たら、範囲ごと追いかける
+function followChart() {
+  if (!chartView || (now >= chartView.t0 && now <= chartView.t1)) return;
+  const span = chartView.t1 - chartView.t0;
+  chartView.t0 = now - span * 0.1;
+  chartView.t1 = chartView.t0 + span;
+}
+const tickStep = (span, maxTicks, steps) => steps.find(s => span / s <= maxTicks) ?? steps.at(-1);
+function timeLabel(t, step) {
+  if ($("sync").value === "clock") {
+    const s = hms(((t + tzSec()) % 86400 + 86400) % 86400);
+    return step < 60 ? s : s.slice(0, 5);
+  }
+  const a = Math.abs(t);
+  return (t < 0 ? "-" : "") + Math.floor(a / 3600) + ":" + String(Math.floor(a % 3600 / 60)).padStart(2, "0") +
+    (step < 60 ? ":" + String(Math.floor(a % 60)).padStart(2, "0") : "");
+}
 function drawChart() {
-  const w = chart.clientWidth, h = chart.clientHeight, d = devicePixelRatio, v = shown();
+  const s = chartState(), { v, w, h } = s, d = devicePixelRatio;
   chart.width = w * d; chart.height = h * d;
-  if (!v.length) return;
+  $("gReset").disabled = $("gOut").disabled = !chartView;
+  if (!v.length || !s.view) return;
   const c = chart.getContext("2d"); c.scale(d, d);
-  const [t0, t1] = timeRange(), lo = Math.min(...v.map(f => f.minAlt)), hi = Math.max(...v.map(f => f.maxAlt));
-  const rows = Math.min(3, v.length), top = rows * 18 + 8;   // 名前を置く段
-  const X = t => (t - t0) / (t1 - t0 || 1) * w, Y = a => h - 4 - (a - lo) / (hi - lo || 1) * (h - 4 - top);
+  const { t0, t1, lo, hi } = s.view;
+  const X = t => s.left + (t - t0) / (t1 - t0) * s.pw, Y = a => s.bottom - (a - lo) / (hi - lo) * s.ph;
+  // 目盛りと格子線
+  c.font = "11px system-ui"; c.lineWidth = 1;
+  const altStep = tickStep(hi - lo, Math.max(2, s.ph / 20), [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000]);
+  c.textAlign = "right"; c.textBaseline = "middle";
+  for (let a = Math.ceil(lo / altStep) * altStep; a <= hi; a += altStep) {
+    c.strokeStyle = "#e5e7eb"; c.beginPath(); c.moveTo(s.left, Y(a)); c.lineTo(s.right, Y(a)); c.stroke();
+    c.fillStyle = "#6b7280"; c.fillText(a, s.left - 5, Y(a));
+  }
+  c.fillText("m", s.left - 5, 8);
+  const timeStep = tickStep(t1 - t0, Math.max(2, s.pw / 54), [10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600]);
+  const off = $("sync").value === "clock" ? tzSec() : 0;   // 時刻の区切り（毎時など）に目盛りを合わせる
+  c.textAlign = "center"; c.textBaseline = "top";
+  for (let t = Math.ceil((t0 + off) / timeStep) * timeStep - off; t <= t1; t += timeStep) {
+    c.strokeStyle = "#eef0f3"; c.beginPath(); c.moveTo(X(t), s.top); c.lineTo(X(t), s.bottom); c.stroke();
+    c.fillStyle = "#6b7280";
+    c.fillText(timeLabel(t, timeStep), Math.min(s.right - 18, Math.max(s.left + 18, X(t))), s.bottom + 4);
+  }
+  if ($("sync").value !== "clock") {
+    c.textAlign = "left"; c.font = "10px system-ui"; c.fillText("離陸から", 2, s.bottom + 5);
+  }
+  // 軸線
+  c.strokeStyle = "#9ca3af"; c.beginPath();
+  c.moveTo(s.left, s.top); c.lineTo(s.left, s.bottom); c.lineTo(s.right, s.bottom); c.stroke();
+  // 軌跡の線と再生位置（表示範囲の内側だけに描く）
+  c.save(); c.beginPath(); c.rect(s.left, s.top, s.pw, s.ph); c.clip();
   for (const f of [...v].sort((a, b) => (a === selected) - (b === selected))) {
     c.beginPath();
     f.pts.forEach((p, i) => c[i ? "lineTo" : "moveTo"](X(p.t + shift(f)), Y(p.alt)));
-    c.strokeStyle = f.color; c.lineWidth = f === selected ? 2 : 1; c.stroke();
+    c.globalAlpha = v.length >= 3 && v.includes(selected) && f !== selected ? 0.3 : 1;
+    c.strokeStyle = f.color; c.lineWidth = f === selected ? 2.5 : 1; c.stroke();
+    c.globalAlpha = 1;
   }
-  c.fillStyle = "#111"; c.fillRect(X(now) - 1, top - 4, 2, h);
-  c.fillStyle = "#4b5563"; c.font = "11px system-ui"; c.fillText("最高 " + hi + " m", 4, h - 3);
+  if (now >= t0 && now <= t1) {
+    c.fillStyle = "#111"; c.fillRect(X(now) - 1, s.top, 2, s.ph);
+    // 4機以上は名前を省き（下のボタンが凡例）、再生位置の点だけを打つ
+    if (!s.named) for (const f of v) {
+      const t = now - shift(f);
+      if (t < f.pts[0].t || t > f.pts.at(-1).t) continue;
+      c.fillStyle = f.color; c.beginPath(); c.arc(X(now), Y(ptAt(f, now).alt), f === selected ? 5 : 3, 0, 7); c.fill();
+    }
+  }
+  c.restore();
+  // 再生位置が範囲外のときは、端に三角で方向を示す
+  if (now < t0 || now > t1) {
+    const x = now < t0 ? s.left + 2 : s.right - 2, dir = now < t0 ? -1 : 1, y = (s.top + s.bottom) / 2;
+    c.fillStyle = "#111"; c.beginPath();
+    c.moveTo(x + dir * 7, y); c.lineTo(x, y - 6); c.lineTo(x, y + 6); c.fill();
+  }
   // 名前は上の段に並べ、引き出し線で自分の線の点を指す
-  c.font = "bold 11px system-ui"; c.textBaseline = "middle";
+  c.font = "bold 11px system-ui"; c.textAlign = "left"; c.textBaseline = "middle";
   const rowEnd = [];
-  v.forEach((f, i) => {
-    const t = f.pts[0].t + shift(f) + (f.pts.at(-1).t - f.pts[0].t) * (i + 0.5) / v.length;
-    const px = X(t), py = Y(f.pts[indexAt(f, t)].alt), bw = Math.min(c.measureText(f.label).width + 10, w);
-    const x = Math.min(w - bw, Math.max(0, px - bw / 2));
+  (s.named ? v : []).forEach((f, i) => {
+    const a = Math.max(f.pts[0].t + shift(f), t0), b = Math.min(f.pts.at(-1).t + shift(f), t1);
+    if (b <= a) return;
+    const t = a + (b - a) * (i + 0.5) / v.length;
+    const px = X(t), py = Y(ptAt(f, t).alt), bw = Math.min(c.measureText(f.label).width + 10, s.pw);
+    if (py < s.top || py > s.bottom) return;
+    const x = Math.min(s.right - bw, Math.max(s.left, px - bw / 2));
     let row = 0;
-    while (row < rows - 1 && x < (rowEnd[row] ?? 0) + 4) row++;
+    while (row < s.rows - 1 && x < (rowEnd[row] ?? 0) + 4) row++;
     rowEnd[row] = x + bw;
     const y = row * 18;
     c.strokeStyle = "#111"; c.lineWidth = 1; c.beginPath(); c.moveTo(x + bw / 2, y + 16); c.lineTo(px, py); c.stroke();
@@ -481,30 +773,173 @@ function drawChart() {
 function update() {
   const v = shown();
   // 「同じ時刻」はUTCを端末の時刻に直して表示、「離陸を揃える」は離陸からの経過時間
-  const tz = -new Date().getTimezoneOffset() * 60;
+  const tz = tzSec();
   $("now").textContent = !v.length ? "" : $("sync").value === "clock"
     ? hms(((now + tz) % 86400 + 86400) % 86400)
     : `離陸から ${now < 0 ? "-" : "+"}${hms(Math.abs(now))}`;
   for (const f of flights) {
-    const t = now - shift(f), p = f.pts[indexAt(f, now)];
+    const t = now - shift(f), p = ptAt(f, now);
     f.live.textContent = t < f.pts[0].t ? "記録開始前" : (t > f.pts.at(-1).t ? "終了 " : "") +
-      `${p.alt} m　${p.vario >= 0 ? "+" : ""}${p.vario.toFixed(1)} m/s`;
+      `${Math.round(p.alt)} m　${p.vario >= 0 ? "+" : ""}${p.vario.toFixed(1)} m/s`;
   }
+  hud();
   drawChart();
-  if ($("follow").checked && selected?.visible) {
-    const p = selected.pts[indexAt(selected, now)];
-    map.jumpTo({ center: [p.lon, p.lat] });
-  }
   map.triggerRepaint();
 }
-function seek(e) {
-  stop();
-  const [t0, t1] = timeRange(), r = chart.getBoundingClientRect();
-  now = t0 + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (t1 - t0);
+// 全機表示のズーム調整量。ratioは「全機の広がり ÷ 収めたい大きさ（画面の78%）」で、
+// 1を超えたら引いて収め、0.5未満（画面の39%未満）ならゆっくり寄せる。
+// 間は不感帯にして、ズームが小刻みに変わるポンピングを防ぐ。寄せはズーム14まで
+function followZoomDelta(ratio, zoom) {
+  if (ratio > 1) return Math.max(-0.5, -Math.log2(ratio));
+  if (ratio < 0.5 && zoom < 14) return Math.min(0.03, -Math.log2(ratio / 0.65), 14 - zoom);
+  return 0;
+}
+// 追従: 現在位置を画面に投影し、画面上のずれを少しずつ詰める（高度と傾きも反映される）
+function follow() {
+  const m = track.m, list = shown().filter(f => track.bufs?.has(f));
+  if (!m || !list.length) return;
+  const flying = list.filter(f => now >= f.pts[0].t + shift(f) && now <= f.pts.at(-1).t + shift(f));
+  const targets = flying.length ? flying : list;
+  const cv = map.getCanvas(), w = cv.clientWidth, h = cv.clientHeight, zs = +$("exag").value;
+  const left = $("panel").open && w >= 600 ? 280 : 0;   // パネルに隠れる幅
+  const screen = f => {
+    const [x, y, z] = xyzAt(f, now);
+    const [cx, cy, cw] = [0, 1, 3].map(k => m[k] * x + m[4 + k] * y + m[8 + k] * z * zs + m[12 + k]);
+    return cw > 0 ? [(cx / cw + 1) / 2 * w, (1 - cy / cw) / 2 * h] : null;
+  };
+  // 「全機」は全体の中央を追い、広がりに合わせてズームも調整して全機を収める。
+  // 「選択機」や、誰かがカメラの後ろにいるときは選択中の機体を追う
+  let pts = targets.map(screen), dz = 0;
+  const span = k => Math.max(...pts.map(p => p[k])) - Math.min(...pts.map(p => p[k]));
+  if ($("target").value === "one" || pts.includes(null))
+    pts = [screen(targets.includes(selected) ? selected : targets[0])];
+  else if (targets.length > 1)
+    dz = followZoomDelta(Math.max(span(0) / ((w - left) * 0.78), span(1) / (h * 0.78)), map.getZoom());
+  if (!pts[0]) {   // カメラの後ろにあるときは、地上の位置へ移動する
+    const f = targets.includes(selected) ? selected : targets[0], p = ptAt(f, now);
+    return map.jumpTo({ center: [p.lon, p.lat] });
+  }
+  const mid = k => (Math.max(...pts.map(p => p[k])) + Math.min(...pts.map(p => p[k]))) / 2;
+  const clamp = (v, max) => Math.max(-max, Math.min(max, v));
+  const dx = clamp(mid(0) - (left + w) / 2, w / 2), dy = clamp(mid(1) - h / 2, h / 4);
+  if (Math.hypot(dx, dy) < 2 && !dz) return;
+  // 100ms間隔で呼ばれるので、ずれの半分を140msかけて滑らかに詰める
+  followMoveUntil = performance.now() + 140;
+  map.easeTo({ center: map.unproject([w / 2 + dx * 0.5, h / 2 + dy * 0.5]),
+    zoom: map.getZoom() + dz, duration: 140, easing: t => t });
+}
+let followRaf = 0, holding = false, pauseUntil = 0, lastFollow = 0, followMoveUntil = 0;
+function followLoop(ts = performance.now()) {
+  followRaf = requestAnimationFrame(followLoop);
+  // カメラ移動は10回/秒に間引く。操作中やユーザーのアニメーション中は待つ
+  // （自分の easeTo で動いている間は止めない）
+  if (holding || performance.now() <= pauseUntil) return;
+  if (map.isMoving() && performance.now() > followMoveUntil) return;
+  if (ts - lastFollow < 100) return;
+  lastFollow = ts;
+  follow();
+}
+const pause = () => pauseUntil = performance.now() + 400;
+["wheel", "dblclick", "click"].forEach(t => $("map").addEventListener(t, pause, { capture: true, passive: true }));
+$("map").addEventListener("pointerdown", () => holding = true, true);
+["pointerup", "pointercancel"].forEach(t => addEventListener(t, () => { if (holding) pause(); holding = false; }, true));
+
+function hud() {
+  const v = shown(), f = v.includes(selected) ? selected : v[0];
+  const t = f ? now - shift(f) : 0, live = f && t >= f.pts[0].t && t <= f.pts.at(-1).t;
+  const p = f && ptAt(f, now);
+  $("hudName").textContent = !f ? "表示中の機体がありません" : f.label + (live ? "" : t < f.pts[0].t ? "（記録開始前）" : "（記録終了）");
+  $("hudName").style.color = f?.color ?? "";
+  $("hudAlt").textContent = live ? Math.round(p.alt) : "-";
+  $("hudVario").textContent = live ? (p.vario >= 0 ? "+" : "") + p.vario.toFixed(1) : "-";
+  $("hudSpeed").textContent = live ? p.speed.toFixed(0) : "-";
+}
+function skip(sec) {
+  const [t0, t1] = timeRange();
+  now = Math.min(t1, Math.max(t0, now + sec));
   update();
 }
-chart.addEventListener("pointerdown", e => { chart.setPointerCapture(e.pointerId); seek(e); });
-chart.addEventListener("pointermove", e => { if (chart.hasPointerCapture(e.pointerId)) seek(e); });
+$("gAll").onclick = () => { flights.forEach(f => f.graph = true); refresh(); };
+$("gOne").onclick = () => { flights.forEach(f => f.graph = f === selected); refresh(); };
+// 拡大・縮小ボタンは再生位置（範囲外なら中央）を中心にする
+const zoomButton = factor => () => {
+  const s = chartState();
+  if (!s.view) return;
+  const fx = now >= s.view.t0 && now <= s.view.t1 ? (now - s.view.t0) / (s.view.t1 - s.view.t0) : 0.5;
+  zoomChart(factor, fx, 0.5);
+};
+$("gIn").onclick = zoomButton(0.5);
+$("gOut").onclick = zoomButton(2);
+$("gReset").onclick = () => { chartView = null; drawChart(); };
+$("back").onclick = () => skip(-30);
+$("forward").onclick = () => skip(30);
+function seek(e) {
+  stop();
+  const s = chartState(), r = chart.getBoundingClientRect();
+  if (!s.view) return;
+  now = s.view.t0 + Math.min(1, Math.max(0, (e.clientX - r.left - s.left) / s.pw)) * (s.view.t1 - s.view.t0);
+  update();
+}
+// グラフの操作: 本体のドラッグはシーク、軸ラベルのドラッグは表示範囲の移動、
+// 2本指ピンチとマウスホイールは拡大・縮小、ダブルクリック（タップ）は全体表示に戻す
+const chartPointers = new Map();
+let chartDrag = null;
+chart.addEventListener("pointerdown", e => {
+  chart.setPointerCapture(e.pointerId);
+  chartPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (chartPointers.size === 2) {
+    const [a, b] = [...chartPointers.values()];
+    chartDrag = { mode: "pinch", x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dist: Math.hypot(a.x - b.x, a.y - b.y) };
+    stop();
+    return;
+  }
+  if (chartPointers.size > 2) return;
+  const r = chart.getBoundingClientRect(), g = chartGeom();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  chartDrag = { mode: x < g.left ? "panY" : y > g.bottom ? "panX" : "seek", x: e.clientX, y: e.clientY };
+  if (chartDrag.mode === "seek") seek(e);
+});
+chart.addEventListener("pointermove", e => {
+  if (!chartPointers.has(e.pointerId) || !chartDrag) return;
+  chartPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const r = chart.getBoundingClientRect(), s = chartState();
+  if (chartDrag.mode === "pinch" && chartPointers.size >= 2) {
+    const [a, b] = [...chartPointers.values()];
+    const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2, dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (s.view && dist > 0) {
+      const fx = Math.min(1, Math.max(0, (cx - r.left - s.left) / s.pw));
+      const fy = Math.min(1, Math.max(0, 1 - (cy - r.top - s.top) / s.ph));
+      zoomChart(chartDrag.dist / dist, fx, fy);
+      const v = chartState().view;
+      panChart(-(cx - chartDrag.x) / s.pw * (v.t1 - v.t0), (cy - chartDrag.y) / s.ph * (v.hi - v.lo));
+    }
+    chartDrag = { mode: "pinch", x: cx, y: cy, dist };
+    return;
+  }
+  if (chartPointers.size !== 1) return;
+  if (chartDrag.mode === "seek") return seek(e);
+  if (chartView && s.view) {   // 軸ラベルを掴んで表示範囲をずらす
+    panChart(chartDrag.mode === "panX" ? -(e.clientX - chartDrag.x) / s.pw * (s.view.t1 - s.view.t0) : 0,
+      chartDrag.mode === "panY" ? (e.clientY - chartDrag.y) / s.ph * (s.view.hi - s.view.lo) : 0);
+  }
+  chartDrag.x = e.clientX; chartDrag.y = e.clientY;
+});
+const chartUp = e => {
+  chartPointers.delete(e.pointerId);
+  // ピンチのあと残った指でシークが暴発しないよう、全ての指が離れるまで待つ
+  chartDrag = chartPointers.size ? { mode: "wait" } : null;
+};
+chart.addEventListener("pointerup", chartUp);
+chart.addEventListener("pointercancel", chartUp);
+chart.addEventListener("wheel", e => {
+  e.preventDefault();
+  const s = chartState(), r = chart.getBoundingClientRect();
+  if (!s.view) return;
+  zoomChart(Math.exp(e.deltaY * 0.0015),
+    Math.min(1, Math.max(0, (e.clientX - r.left - s.left) / s.pw)),
+    Math.min(1, Math.max(0, 1 - (e.clientY - r.top - s.top) / s.ph)));
+}, { passive: false });
+chart.addEventListener("dblclick", () => { chartView = null; drawChart(); });
 
 // 再生
 let raf = 0;
@@ -517,6 +952,7 @@ $("play").onclick = () => {
   $("play").textContent = "⏸";
   const step = ts => {
     now = Math.min(t1, now + Math.max(0, ts - last) / 1000 * $("speed").value); last = ts;
+    followChart();
     update();
     if (now >= t1) return stop();
     raf = requestAnimationFrame(step);
@@ -528,12 +964,17 @@ $("file").onchange = e => { addFiles(e.target.files); e.target.value = ""; };
 addEventListener("dragover", e => e.preventDefault());
 addEventListener("drop", e => { e.preventDefault(); addFiles(e.dataTransfer.files); });
 addEventListener("resize", update);
-$("sync").onchange = () => { stop(); now = timeRange()[$("sync").value === "start" ? 0 : 1]; if ($("sync").value === "start") now = Math.max(0, now); update(); };
+$("sync").onchange = () => { stop(); chartView = null; now = timeRange()[$("sync").value === "start" ? 0 : 1]; if ($("sync").value === "start") now = Math.max(0, now); update(); };
 $("colorBy").onchange = () => { track.dirty = true; legend(); map.triggerRepaint(); };
 $("base").onchange = e => ["osm", "gsi", "photo"].forEach(id => map.setLayoutProperty(id, "visibility", id === e.target.value ? "visible" : "none"));
 $("exag").onchange = e => map.setTerrain({ source: "dem", exaggeration: +e.target.value });
 $("shadow").onchange = e => map.setLayoutProperty("shadow", "visibility", e.target.checked ? "visible" : "none");
-["occlude", "trail", "follow"].forEach(id => $(id).onchange = update);
+["occlude", "trail"].forEach(id => $(id).onchange = update);
+$("follow").onchange = e => {
+  cancelAnimationFrame(followRaf);
+  lastFollow = 0;
+  if (e.target.checked) followLoop();
+};
 $("names").onchange = e => { $("tags").hidden = !e.target.checked; map.triggerRepaint(); };
 $("fit").onclick = fit;
 $("top").onclick = () => map.easeTo({ pitch: map.getPitch() > 10 ? 0 : 60, duration: 600 });
