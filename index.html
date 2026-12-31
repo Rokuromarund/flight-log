@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026-04-26 Flight Track Terrain 3D</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.css" />
+  <script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.1.0/dist/maplibre-gl.js"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    }
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .panel {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 10;
+      max-width: 320px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+      color: #1f2937;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .panel h1 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .meta {
+      margin: 0 0 10px;
+      font-size: 12px;
+      color: #4b5563;
+    }
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #6b7280;
+      margin: 6px 0 4px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .controls button {
+      padding: 5px 9px;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #1f2937;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .controls button.active {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+    .legend-bar {
+      height: 10px;
+      border-radius: 4px;
+      background: linear-gradient(to right, #2563eb, #06b6d4, #22c55e, #eab308, #f97316, #ef4444);
+      margin-bottom: 4px;
+    }
+    .legend-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #4b5563;
+      margin-bottom: 8px;
+    }
+    .status {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(243, 244, 246, 0.95);
+      color: #374151;
+      font-size: 11px;
+      word-break: break-word;
+      margin-bottom: 6px;
+    }
+    .note {
+      font-size: 10px;
+      color: #6b7280;
+      margin: 0;
+    }
+    @media (max-width: 600px) {
+      .panel {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        max-width: none;
+        padding: 10px;
+        font-size: 12px;
+      }
+      .panel h1 {
+        font-size: 14px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="panel">
+    <h1>2026-04-26 フライト軌跡 3D</h1>
+    <p class="meta">16,441点 / 4時間34分 / 高度 250–1,591 m</p>
+
+    <div class="section-label">視点・表示</div>
+    <div class="controls">
+      <button id="view3d" class="active">3D視点</button>
+      <button id="viewTop">真上から</button>
+      <button id="fitRoute">全ルート表示</button>
+      <button id="toggleTrack" class="active">軌跡 ON</button>
+    </div>
+
+    <div class="section-label">地形強調倍率</div>
+    <div class="controls">
+      <button class="exag-btn" data-exaggeration="1.0">1.0倍</button>
+      <button class="exag-btn active" data-exaggeration="1.5">1.5倍</button>
+      <button class="exag-btn" data-exaggeration="2.0">2.0倍</button>
+    </div>
+
+    <div class="section-label">高度凡例 (m)</div>
+    <div class="legend-bar"></div>
+    <div class="legend-labels">
+      <span>250m</span>
+      <span>900m</span>
+      <span>1,591m</span>
+    </div>
+
+    <div id="status" class="status">地図を初期化中...</div>
+    <p class="note">
+      地図: OpenStreetMap / 標高: Mapterhorn DEM (フォールバック: MapTiler) / 高度: IGC記録値
+    </p>
+  </div>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const setStatus = (msg) => {
+      if (statusEl) statusEl.textContent = msg;
+    };
+
+    window.addEventListener("error", (e) => {
+      setStatus(`JSエラー: ${e.message || "不明"}`);
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const reason = e.reason?.message || e.reason || "不明";
+      setStatus(`Promiseエラー: ${reason}`);
+    });
+
+    // 元のHTMLの route (GeoJSON FeatureCollection) をここに差し替えてください。
+    const route = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { avgAlt: 530, from: "011616", to: "012500" },
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [140.125, 36.235, 510],
+              [140.130, 36.245, 550],
+              [140.134, 36.255, 620]
+            ]
+          }
+        },
+        {
+          type: "Feature",
+          properties: { avgAlt: 920, from: "012500", to: "015000" },
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [140.134, 36.255, 620],
+              [140.140, 36.265, 910],
+              [140.145, 36.275, 1120]
+            ]
+          }
+        },
+        {
+          type: "Feature",
+          properties: { avgAlt: 1310, from: "015000", to: "021106" },
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [140.145, 36.275, 1120],
+              [140.138, 36.282, 1340],
+              [140.131, 36.270, 1480]
+            ]
+          }
+        }
+      ]
+    };
+
+    const MAPTILER_API_KEY = "";
+
+    const DEM_CONFIGS = [
+      {
+        name: "Mapterhorn DEM (Terrarium)",
+        enabled: true,
+        source: {
+          type: "raster-dem",
+          tiles: ["https://tiles.mapterhorn.com/{z}/{x}/{y}.webp"],
+          encoding: "terrarium",
+          tileSize: 512,
+          maxzoom: 12
+        }
+      },
+      {
+        name: "MapTiler Terrain RGB",
+        enabled: Boolean(MAPTILER_API_KEY),
+        source: {
+          type: "raster-dem",
+          url: `https://api.maptiler.com/tiles/terrain-rgb-v2/tiles.json?key=${MAPTILER_API_KEY}`,
+          tileSize: 512
+        }
+      }
+    ].filter((cfg) => cfg.enabled);
+
+    let currentExaggeration = 1.5;
+    let activeDemId = null;
+    let trackVisible = true;
+    let initialized = false;
+
+    function getRouteBounds(fc) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const f of fc.features || []) {
+        for (const c of f.geometry?.coordinates || []) {
+          bounds.extend([c[0], c[1]]);
+        }
+      }
+      return bounds;
+    }
+
+    const map = new maplibregl.Map({
+      container: "map",
+      style: {
+        version: 8,
+        sources: {
+          osm: {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors"
+          }
+        },
+        layers: [{ id: "osm-layer", type: "raster", source: "osm" }]
+      },
+      center: [140.135, 36.26],
+      zoom: 12,
+      pitch: 60,
+      bearing: -20,
+      maxPitch: 85
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+
+    map.on("error", (e) => {
+      const detail = e?.error?.message || e?.sourceId || "地図エラー";
+      setStatus(`Mapエラー: ${detail}`);
+    });
+
+    function addRouteLayers() {
+      if (!map.getSource("flight-route")) {
+        map.addSource("flight-route", { type: "geojson", data: route });
+      }
+      if (!map.getLayer("flight-route-line")) {
+        map.addLayer({
+          id: "flight-route-line",
+          type: "line",
+          source: "flight-route",
+          layout: {
+            "line-join": "round",
+            "line-cap": "round",
+            visibility: trackVisible ? "visible" : "none"
+          },
+          paint: {
+            "line-width": 4,
+            "line-color": [
+              "interpolate", ["linear"], ["coalesce", ["get", "avgAlt"], 250],
+              250, "#2563eb", 550, "#06b6d4", 800, "#22c55e",
+              1050, "#eab308", 1300, "#f97316", 1591, "#ef4444"
+            ],
+            "line-opacity": 0.92
+          }
+        });
+      }
+    }
+
+    function attachTerrainWithFallback(index = 0) {
+      if (index >= DEM_CONFIGS.length) {
+        map.setTerrain(null);
+        activeDemId = null;
+        setStatus("地形データの読み込みに失敗（平面表示にフォールバック）");
+        return;
+      }
+
+      const cfg = DEM_CONFIGS[index];
+      const sourceId = `terrain-dem-${index}`;
+
+      if (!map.getSource(sourceId)) {
+        map.addSource(sourceId, cfg.source);
+      }
+
+      activeDemId = sourceId;
+      map.setTerrain({ source: sourceId, exaggeration: currentExaggeration });
+      setStatus(`地形試行中: ${cfg.name} (${currentExaggeration.toFixed(1)}倍)`);
+
+      let settled = false;
+      const onError = (e) => {
+        if (settled || e.sourceId !== sourceId) return;
+        settled = true;
+        map.off("error", onError);
+        map.off("sourcedata", onSourceData);
+        attachTerrainWithFallback(index + 1);
+      };
+      const onSourceData = (e) => {
+        if (settled || e.sourceId !== sourceId || !e.isSourceLoaded) return;
+        settled = true;
+        map.off("error", onError);
+        map.off("sourcedata", onSourceData);
+        setStatus(`地形表示中: ${cfg.name} (${currentExaggeration.toFixed(1)}倍)`);
+      };
+
+      map.on("error", onError);
+      map.on("sourcedata", onSourceData);
+    }
+
+    function setupOverlays() {
+      if (initialized) return;
+      initialized = true;
+      addRouteLayers();
+      attachTerrainWithFallback(0);
+
+      const bounds = getRouteBounds(route);
+      if (!bounds.isEmpty()) {
+        map.fitBounds(bounds, { padding: 60, pitch: 60, bearing: -20, duration: 0 });
+      }
+    }
+
+    map.on("load", setupOverlays);
+    map.on("idle", () => { if (!initialized) setupOverlays(); });
+    setTimeout(() => { if (!initialized && map.isStyleLoaded()) setupOverlays(); }, 800);
+
+    const btn3d = document.getElementById("view3d");
+    const btnTop = document.getElementById("viewTop");
+    const btnFit = document.getElementById("fitRoute");
+    const btnToggleTrack = document.getElementById("toggleTrack");
+
+    btn3d.addEventListener("click", () => {
+      map.easeTo({ pitch: 60, bearing: -20, duration: 600 });
+      btn3d.classList.add("active");
+      btnTop.classList.remove("active");
+    });
+    btnTop.addEventListener("click", () => {
+      map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+      btnTop.classList.add("active");
+      btn3d.classList.remove("active");
+    });
+    btnFit.addEventListener("click", () => {
+      const bounds = getRouteBounds(route);
+      if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 60, duration: 700 });
+    });
+    btnToggleTrack.addEventListener("click", () => {
+      trackVisible = !trackVisible;
+      if (map.getLayer("flight-route-line")) {
+        map.setLayoutProperty("flight-route-line", "visibility", trackVisible ? "visible" : "none");
+      }
+      btnToggleTrack.textContent = trackVisible ? "軌跡 ON" : "軌跡 OFF";
+      btnToggleTrack.classList.toggle("active", trackVisible);
+    });
+    document.querySelectorAll(".exag-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".exag-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentExaggeration = Number(btn.dataset.exaggeration) || 1.0;
+        if (activeDemId && map.getSource(activeDemId)) {
+          map.setTerrain({ source: activeDemId, exaggeration: currentExaggeration });
+          setStatus(`地形強調を更新: ${currentExaggeration.toFixed(1)}倍`);
+        }
+      });
+    });
+  </script>
+</body>
+</html>
