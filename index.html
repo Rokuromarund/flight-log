@@ -28,7 +28,7 @@
   footer{background:#fff;border-top:1px solid #e5e7eb;padding:6px 10px calc(6px + env(safe-area-inset-bottom))}
   .bar{display:flex;gap:8px;align-items:center}
   #now{flex:1;font-variant-numeric:tabular-nums;font-size:12px}
-  #chart{display:block;width:100%;height:80px;touch-action:none;cursor:crosshair}
+  #chart{display:block;width:100%;height:130px;touch-action:none;cursor:crosshair}
   .fl{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;cursor:pointer}
   .fl.sel{background:#dbeafe}
   .fl span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
@@ -41,6 +41,10 @@
   table{border-collapse:collapse;font-size:11px;white-space:nowrap}
   td,th{padding:2px 6px;border-bottom:1px solid #e5e7eb;text-align:right}
   th{text-align:left;color:#6b7280;font-weight:400;position:sticky;left:0;background:#fff}
+  #tags{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1}
+  #leaders{position:absolute;width:100%;height:100%;stroke:#111;stroke-width:1.5}
+  .tag{position:absolute;left:0;top:0;height:20px;line-height:16px;padding:0 6px;border:2px solid;border-radius:5px;background:#fffffff2;color:#111;font-size:12px;font-weight:700;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+  .tag.on-track{border-style:dashed}
   [hidden]{display:none!important}
 </style>
 </head>
@@ -51,6 +55,7 @@
 </header>
 <main>
   <div id="map"></div>
+  <div id="tags"></div>
   <details class="panel" id="panel" hidden open>
     <summary>フライト比較・表示</summary>
     <div id="list"></div>
@@ -60,6 +65,7 @@
     <div class="range"><span id="lo"></span><span id="hi"></span></div></div>
     <label>地図<select id="base"><option value="osm">OpenStreetMap</option><option value="gsi">地理院地図</option><option value="photo">航空写真</option></select></label>
     <label>高さの強調<select id="exag"><option value="1">1.0倍</option><option value="1.5" selected>1.5倍</option><option value="2">2.0倍</option></select></label>
+    <label>名前タグ<input type="checkbox" id="names" checked></label>
     <label>地表の影<input type="checkbox" id="shadow" checked></label>
     <label>山の裏側は隠す<input type="checkbox" id="occlude"></label>
     <label>再生位置まで表示<input type="checkbox" id="trail"></label>
@@ -242,8 +248,46 @@ const track = {
       gl.uniform1f(u("width"), (f === selected ? 18 : 13) * dpr);
       gl.drawArrays(gl.POINTS, 0, 1);
     }
+    placeTags(m, gl.canvas);
   }
 };
+
+// 名前タグ: 軌跡と同じ行列で現在位置を画面座標にして横に置く
+function placeTags(m, canvas) {
+  if (!$("names").checked) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight, zs = +$("exag").value, items = [];
+  for (const f of shown()) {
+    const { xyz } = track.bufs.get(f), cur = indexAt(f, now);
+    const project = ([x, y, z]) => {
+      const c = [0, 1, 2, 3].map(r => m[r] * x + m[4 + r] * y + m[8 + r] * z * zs + m[12 + r]);
+      const px = (c[0] / c[3] + 1) / 2 * w, py = (1 - c[1] / c[3]) / 2 * h;
+      return c[3] > 0 && px >= 0 && px <= w && py >= 0 && py <= h ? { px, py } : null;
+    };
+    let at = project(xyz[cur]), onTrack = false;
+    if (!at) {   // 軌跡のうち、画面の中央に一番近い点を使う
+      const end = $("trail").checked ? cur : xyz.length - 1;
+      let best = Infinity;
+      for (let i = 0; i <= end; i += 4) {
+        const q = project(xyz[i]);
+        const d = q ? (q.px - w / 2) ** 2 + (q.py - h / 2) ** 2 : Infinity;
+        if (d < best) { best = d; at = q; onTrack = true; }
+      }
+    }
+    f.tag.hidden = !at;
+    f.tag.classList.toggle("on-track", onTrack);
+    f.line.style.display = at ? "" : "none";
+    if (at) items.push({ f, ...at });
+  }
+  const placed = [];
+  for (const { f, px, py } of items.sort((a, b) => b.py - a.py)) {
+    const tw = f.tag.offsetWidth, x = px + 12 + tw > w ? px - 12 - tw : px + 12;
+    let y = Math.round(py) - 10, hit;   // 整数にしないと丸め誤差で下のループが終わらないことがある
+    while ((hit = placed.find(q => x < q.x + q.w && q.x < x + tw && y < q.y + 22 && q.y < y + 22))) y = hit.y - 22;
+    placed.push({ x, y, w: tw });
+    f.tag.style.transform = `translate(${x}px,${y}px)`;
+    Object.entries({ x1: px, y1: py, x2: x > px ? x : x + tw, y2: y + 10 }).forEach(([k, v]) => f.line.setAttribute(k, v));
+  }
+}
 
 // ---------- 地図 ----------
 const raster = (url, attribution, maxzoom) => ({ type: "raster", tiles: [url], tileSize: 256, maxzoom, attribution });
@@ -294,6 +338,7 @@ function makeFlight(f, fileName) {
   }
   const day = f.date ? new Date(f.date).toLocaleDateString("ja-JP", { timeZone: "UTC" }) : "";
   f.name = [f.head.PLT, day].filter(Boolean).join(" ") || fileName;
+  f.fileName = fileName;
   f.key = [fileName, f.date, first.t, pts.length].join("|");
   f.visible = true;
   return f;
@@ -346,6 +391,23 @@ function refresh() {
     row.onclick = e => { if (e.target.tagName !== "INPUT") { selected = f; refresh(); } };
     return row;
   }));
+  // タグはパイロット名。同じ名前があれば日付、それも同じなら番号を足す
+  const labels = flights.map(f => f.head.PLT || f.fileName);
+  labels.forEach((l, i) => {
+    const f = flights[i];
+    let text = labels.indexOf(l) === labels.lastIndexOf(l) ? l : f.name;
+    const same = flights.filter((g, j) => labels[j] === l && g.name === f.name);
+    if (same.length > 1) text += ` (${same.indexOf(f) + 1})`;
+    f.label = text;
+    f.tag = el("div", { className: "tag" + (f === selected ? " sel" : ""), textContent: text, hidden: true });
+    f.tag.style.borderColor = f.color;
+  });
+  const svg = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+  const leaders = svg("svg");
+  leaders.id = "leaders";
+  flights.forEach(f => { f.line = svg("line"); f.line.style.display = "none"; leaders.append(f.line); });
+  $("tags").replaceChildren(leaders, ...flights.map(f => f.tag));
+  $("tags").hidden = !$("names").checked;
   const rows = [
     ["", f => f.name], ["機体", f => f.head.GTY || "-"], ["飛行時間", f => hm(f.pts.at(-1).t - f.pts[0].t)],
     ["最大距離", f => f.far.toFixed(1) + " km"], ["軌跡の長さ", f => f.len.toFixed(1) + " km"],
@@ -389,14 +451,32 @@ function drawChart() {
   if (!v.length) return;
   const c = chart.getContext("2d"); c.scale(d, d);
   const [t0, t1] = timeRange(), lo = Math.min(...v.map(f => f.minAlt)), hi = Math.max(...v.map(f => f.maxAlt));
-  const X = t => (t - t0) / (t1 - t0 || 1) * w, Y = a => h - 4 - (a - lo) / (hi - lo || 1) * (h - 18);
+  const rows = Math.min(3, v.length), top = rows * 18 + 8;   // 名前を置く段
+  const X = t => (t - t0) / (t1 - t0 || 1) * w, Y = a => h - 4 - (a - lo) / (hi - lo || 1) * (h - 4 - top);
   for (const f of [...v].sort((a, b) => (a === selected) - (b === selected))) {
     c.beginPath();
     f.pts.forEach((p, i) => c[i ? "lineTo" : "moveTo"](X(p.t + shift(f)), Y(p.alt)));
     c.strokeStyle = f.color; c.lineWidth = f === selected ? 2 : 1; c.stroke();
   }
-  c.fillStyle = "#4b5563"; c.font = "11px system-ui"; c.fillText(hi + " m", 2, 10);
-  c.fillStyle = "#111"; c.fillRect(X(now) - 1, 0, 2, h);
+  c.fillStyle = "#111"; c.fillRect(X(now) - 1, top - 4, 2, h);
+  c.fillStyle = "#4b5563"; c.font = "11px system-ui"; c.fillText("最高 " + hi + " m", 4, h - 3);
+  // 名前は上の段に並べ、引き出し線で自分の線の点を指す
+  c.font = "bold 11px system-ui"; c.textBaseline = "middle";
+  const rowEnd = [];
+  v.forEach((f, i) => {
+    const t = f.pts[0].t + shift(f) + (f.pts.at(-1).t - f.pts[0].t) * (i + 0.5) / v.length;
+    const px = X(t), py = Y(f.pts[indexAt(f, t)].alt), bw = Math.min(c.measureText(f.label).width + 10, w);
+    const x = Math.min(w - bw, Math.max(0, px - bw / 2));
+    let row = 0;
+    while (row < rows - 1 && x < (rowEnd[row] ?? 0) + 4) row++;
+    rowEnd[row] = x + bw;
+    const y = row * 18;
+    c.strokeStyle = "#111"; c.lineWidth = 1; c.beginPath(); c.moveTo(x + bw / 2, y + 16); c.lineTo(px, py); c.stroke();
+    c.fillStyle = f.color; c.beginPath(); c.arc(px, py, 4, 0, 7); c.fill(); c.stroke();
+    c.fillStyle = "#fff"; c.fillRect(x, y, bw, 16);
+    c.strokeStyle = f.color; c.lineWidth = 2; c.strokeRect(x + 1, y + 1, bw - 2, 14);
+    c.fillStyle = "#111"; c.fillText(f.label, x + 5, y + 8.5, bw - 10);
+  });
 }
 function update() {
   const v = shown();
@@ -454,6 +534,7 @@ $("base").onchange = e => ["osm", "gsi", "photo"].forEach(id => map.setLayoutPro
 $("exag").onchange = e => map.setTerrain({ source: "dem", exaggeration: +e.target.value });
 $("shadow").onchange = e => map.setLayoutProperty("shadow", "visibility", e.target.checked ? "visible" : "none");
 ["occlude", "trail", "follow"].forEach(id => $(id).onchange = update);
+$("names").onchange = e => { $("tags").hidden = !e.target.checked; map.triggerRepaint(); };
 $("fit").onclick = fit;
 $("top").onclick = () => map.easeTo({ pitch: map.getPitch() > 10 ? 0 : 60, duration: 600 });
 </script>
